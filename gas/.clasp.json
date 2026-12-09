@@ -1,0 +1,24 @@
+{
+  "scriptId": "12YM7W1DPgkFGRmDF0hzJPAGbBcRtjnytH8ANzmcTrzgOuuVrnCDikLqF",
+  "rootDir": "",
+  "scriptExtensions": [
+    ".js",
+    ".gs"
+  ],
+  "htmlExtensions": [
+    ".html"
+  ],
+  "jsonExtensions": [
+    ".json"
+  ],
+  "filePushOrder": [
+    "Config.js",
+    "Seed.js",
+    "Store.js",
+    "Quick.js",
+    "Assistant.js",
+    "Google.js",
+    "Main.js"
+  ],
+  "skipSubdirectories": false
+}

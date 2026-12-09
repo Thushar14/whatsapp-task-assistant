@@ -1,0 +1,16 @@
+# Secrets and personal data: never commit
+.env
+credentials.json
+token.json
+token_work.json
+gas/Config.js
+gas/Seed.js
+assistant.db
+assistant.db-*
+*.sqlite
+
+# Local runtime files
+venv/
+__pycache__/
+logs/
+*.pyc
