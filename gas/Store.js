@@ -206,6 +206,31 @@ function popDueReminders(graceMinutes) {
   return out;
 }
 
+// ---------- delivery retries ----------
+// A reminder whose delivery failed waits here and is tried again after 1, 3, then 10 minutes.
+const RETRY_DELAYS_MIN = [1, 3, 10];
+
+/** Queue a failed reminder for another try. Returns false when it has used up its retries. */
+function queueRetry_(r) {
+  const tries = (r.tries || 0) + 1;
+  if (tries > RETRY_DELAYS_MIN.length) return false;
+  const q = getJ_('retry', []);
+  const item = Object.assign({}, r, { tries: tries, next: Date.now() + RETRY_DELAYS_MIN[tries - 1] * 60000 });
+  q.push(item);
+  setJ_('retry', q.slice(-50));
+  return true;
+}
+
+/** Take the queued reminders whose retry time has come. */
+function popDueRetries_() {
+  const q = getJ_('retry', []);
+  if (!q.length) return [];
+  const now = Date.now();
+  const due = q.filter(function (r) { return r.next <= now; });
+  if (due.length) setJ_('retry', q.filter(function (r) { return r.next > now; }));
+  return due;
+}
+
 // ---------- preferences ----------
 function getDefaultReminders() {
   const d = meta_().defaults;

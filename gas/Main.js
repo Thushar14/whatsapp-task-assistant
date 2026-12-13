@@ -6,11 +6,17 @@ function webAppUrl_() { return CONFIG.WEB_APP_URL || ScriptApp.getService().getU
 // ---------------- WhatsApp sending ----------------
 function post_(payload) {
   payload.messaging_product = 'whatsapp';
-  const r = UrlFetchApp.fetch('https://graph.facebook.com/v25.0/' + CONFIG.PHONE_NUMBER_ID + '/messages', {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + CONFIG.WHATSAPP_TOKEN },
-    payload: JSON.stringify(payload),
-  });
+  let r;
+  try {
+    r = UrlFetchApp.fetch('https://graph.facebook.com/v25.0/' + CONFIG.PHONE_NUMBER_ID + '/messages', {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + CONFIG.WHATSAPP_TOKEN },
+      payload: JSON.stringify(payload),
+    });
+  } catch (e) { // network error or timeout: report it as a failed send instead of throwing
+    console.error('send failed: ' + e);
+    return { code: 0, body: {} };
+  }
   const res = { code: r.getResponseCode(), body: {} };
   try { res.body = JSON.parse(r.getContentText()); } catch (e) { /* ignore */ }
   if (res.code >= 300) console.error('send failed: ' + res.code + ' ' + r.getContentText().slice(0, 300));
@@ -145,20 +151,25 @@ function spokenLead_(r) {
 function placeCall_(r) {
   if (!callsEnabled_()) return false;
   const line = 'Hi, this is your assistant. ' + r.title + ' ' + spokenLead_(r) + '.';
-  const resp = UrlFetchApp.fetch('https://api.twilio.com/2010-04-01/Accounts/' + CONFIG.TWILIO_ACCOUNT_SID + '/Calls.json', {
+  let resp;
+  try {
+    resp = UrlFetchApp.fetch('https://api.twilio.com/2010-04-01/Accounts/' + CONFIG.TWILIO_ACCOUNT_SID + '/Calls.json', {
     method: 'post', muteHttpExceptions: true,
     headers: { Authorization: 'Basic ' + Utilities.base64Encode(CONFIG.TWILIO_ACCOUNT_SID + ':' + CONFIG.TWILIO_AUTH_TOKEN) },
     payload: { To: '+' + owner_().replace(/^\+/, ''), From: CONFIG.TWILIO_FROM_NUMBER,
       Url: webAppUrl_() + '?say=' + encodeURIComponent(line) },
-  });
+    });
+  } catch (e) { console.error('call failed: ' + e); return false; }
   if (resp.getResponseCode() >= 300) { console.error('call failed: ' + resp.getContentText().slice(0, 300)); return false; }
   return true;
 }
 
+/** Deliver one reminder. Returns true once it reached WhatsApp, false if it should be retried. */
 function sendReminder_(r) {
   const to = owner_();
-  let prefix = '';
-  if (r.channel === 'call') prefix = placeCall_(r) ? '📞 Called you: ' : '';
+  // a retry never rings again if an earlier try already placed the call
+  if (r.channel === 'call' && !r.called) r.called = placeCall_(r);
+  const prefix = r.called ? '📞 Called you: ' : '';
   const due = parseTime(r.due);
   let body;
   if (r.minutes_before === 0) body = "⏰ It's time: *" + r.title + '*';
@@ -181,10 +192,22 @@ function sendReminder_(r) {
   if (res.code >= 300 && !closedWindow_(res)) res = sendText(to, body + '\nReply _done_ or _snooze 10_.');
   if (closedWindow_(res)) {
     res = sendTemplate_(to, r.title, due ? fmt(r.due) : 'now');
-    if (res.code >= 300) { console.error('reminder could not be delivered (template missing or not approved)'); return; }
+    if (res.code >= 300) console.error('reminder template failed (missing or not approved?)');
   }
+  if (!res || res.code >= 300 || res.code === 0) return false;
   setLastReminded(tid);
   addHistory('assistant', body);
+  return true;
+}
+
+/** Send a reminder; on failure queue a retry, and when retries run out ring as a last resort. */
+function deliverReminder_(r) {
+  let ok = false;
+  try { ok = sendReminder_(r); } catch (e) { console.error('reminder failed: ' + e); }
+  if (ok) return;
+  if (queueRetry_(r)) { console.warn("reminder for '" + r.title + "' failed; retry " + ((r.tries || 0) + 1) + ' queued'); return; }
+  if (!r.called && placeCall_(r)) console.warn("WhatsApp kept failing for '" + r.title + "'; called instead");
+  else console.error("reminder for '" + r.title + "' could not be delivered after all retries");
 }
 
 // ---------------- timed jobs ----------------
@@ -192,8 +215,10 @@ function reminderTick() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return; // a message is being handled; next minute catches up
   try {
-    popDueReminders(15).forEach(function (r) {
-      try { sendReminder_(r); } catch (e) { console.error('reminder failed: ' + e); }
+    popDueReminders(15).forEach(deliverReminder_);
+    popDueRetries_().forEach(function (r) {
+      const t = getTask(r.task_id);
+      if (t && !t.done) deliverReminder_(r); // skip if finished or deleted meanwhile
     });
   } finally { lock.releaseLock(); }
 }
